@@ -35,7 +35,41 @@ namespace FinnyLauncher
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            AccessConfig.Load();
+            if (!AccessConfig.Configured && !FirstRunSetup()) return;
+
             Application.Run(new MainForm());
+        }
+
+        // Shown only the first time the app runs.
+        static bool FirstRunSetup()
+        {
+            while (true)
+            {
+                int choice;
+                using (ModeChoiceForm f = new ModeChoiceForm())
+                {
+                    if (f.ShowDialog() != DialogResult.OK) return false;   // window closed: ask again next start
+                    choice = f.Choice;
+                }
+
+                if (choice == ModeChoiceForm.Normal)
+                {
+                    if (AccessConfig.SetNormalUser()) return true;
+                    continue;
+                }
+
+                using (PasswordSetupForm s = new PasswordSetupForm(false))
+                {
+                    if (s.ShowDialog() != DialogResult.OK) continue;       // back to the question
+                    if (AccessConfig.SetAdmin(s.NewPassword))
+                    {
+                        AccessConfig.StartInAdmin = true;                  // starts with admin mode on
+                        return true;
+                    }
+                }
+            }
         }
     }
 
@@ -1605,11 +1639,279 @@ namespace FinnyLauncher
     }
 
     // ------------------------------------------------------------------
+    //  Access mode (normal user / internet cafe administrator) + saved password
+    // ------------------------------------------------------------------
+    static class AccessConfig
+    {
+        static readonly string Dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FinnyLauncher");
+        static readonly string FilePath = Path.Combine(Dir, "access.json");
+        const int Iterations = 20000;
+
+        public static bool Configured;     // the first-run question has been answered
+        public static bool NormalUser;     // no admin mode, no password: everything is unlocked
+        public static bool StartInAdmin;   // true right after the administrator set the password
+        static byte[] salt;
+        static byte[] hash;
+
+        public static void Load()
+        {
+            Configured = false;
+            NormalUser = false;
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(
+                    File.ReadAllText(FilePath, Encoding.UTF8));
+                if (d == null || !d.ContainsKey("mode")) return;
+                string mode = Convert.ToString(d["mode"]);
+                if (mode == "normal")
+                {
+                    NormalUser = true;
+                    Configured = true;
+                    return;
+                }
+                if (mode == "admin" && d.ContainsKey("salt") && d.ContainsKey("hash"))
+                {
+                    salt = Convert.FromBase64String(Convert.ToString(d["salt"]));
+                    hash = Convert.FromBase64String(Convert.ToString(d["hash"]));
+                    Configured = salt.Length > 0 && hash.Length > 0;
+                }
+            }
+            catch { Configured = false; NormalUser = false; }
+        }
+
+        static byte[] Derive(string password, byte[] s)
+        {
+            using (System.Security.Cryptography.Rfc2898DeriveBytes k =
+                new System.Security.Cryptography.Rfc2898DeriveBytes(password ?? "", s, Iterations))
+                return k.GetBytes(32);
+        }
+
+        public static bool Verify(string password)
+        {
+            if (NormalUser || salt == null || hash == null) return false;
+            byte[] h = Derive(password, salt);
+            if (h.Length != hash.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < h.Length; i++) diff |= h[i] ^ hash[i];
+            return diff == 0;
+        }
+
+        static bool Write(string mode, byte[] s, byte[] h)
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["mode"] = mode;
+                if (s != null) d["salt"] = Convert.ToBase64String(s);
+                if (h != null) d["hash"] = Convert.ToBase64String(h);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                File.WriteAllText(FilePath, ser.Serialize(d), Encoding.UTF8);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Couldn't save the access settings:\n" + ex.Message,
+                    "Minecraft Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        // Saves a new administrator password (used for first-time setup and for changing it).
+        public static bool SetAdmin(string password)
+        {
+            byte[] s = new byte[16];
+            using (System.Security.Cryptography.RNGCryptoServiceProvider rng =
+                new System.Security.Cryptography.RNGCryptoServiceProvider())
+                rng.GetBytes(s);
+            byte[] h = Derive(password, s);
+            if (!Write("admin", s, h)) return false;
+            salt = s;
+            hash = h;
+            Configured = true;
+            NormalUser = false;
+            return true;
+        }
+
+        public static bool SetNormalUser()
+        {
+            if (!Write("normal", null, null)) return false;
+            salt = null;
+            hash = null;
+            Configured = true;
+            NormalUser = true;
+            return true;
+        }
+    }
+
+    class ModeChoiceForm : Form
+    {
+        public const int Administrator = 1;
+        public const int Normal = 2;
+        public int Choice = 0;
+
+        public ModeChoiceForm()
+        {
+            UI.Dialog(this, "Welcome", 700, 230);
+            StartPosition = FormStartPosition.CenterScreen;
+            ShowInTaskbar = true;
+
+            Panel content = new Panel();
+            content.Dock = DockStyle.Fill;
+            content.BackColor = Theme.Bg;
+
+            Label l1 = UI.Lbl("Are You A Normal User Or An Internet Cafe's Administrator?", 13f, Color.White, true);
+            l1.Location = new Point(28, 30);
+            Label l2 = UI.Lbl("Administrators protect admin mode with a password. Normal users get every feature with no password.",
+                9.5f, Theme.Muted, false);
+            l2.Location = new Point(30, 72);
+            content.Controls.Add(l1);
+            content.Controls.Add(l2);
+
+            FlowLayoutPanel row = UI.ButtonRow();
+            ModernButton normal = UI.Btn("Normal User", Theme.Neutral, 170, 42);
+            ModernButton admin = UI.Btn("Internet Cafe Administrator", Theme.Accent, 270, 42);
+            normal.Click += delegate { Choice = Normal; DialogResult = DialogResult.OK; };
+            admin.Click += delegate { Choice = Administrator; DialogResult = DialogResult.OK; };
+            row.Controls.Add(normal);
+            row.Controls.Add(admin);
+
+            Controls.Add(content);
+            Controls.Add(row);
+        }
+    }
+
+    // Set a new admin password, or change the existing one (asks for the current password first).
+    class PasswordSetupForm : Form
+    {
+        TextBox txtOld, txtNew, txtConfirm;
+        Label err;
+
+        public string NewPassword { get { return txtNew.Text; } }
+
+        public PasswordSetupForm(bool change)
+        {
+            UI.Dialog(this, change ? "Change Password" : "Set Admin Password", 440, change ? 392 : 320);
+            if (!change)
+            {
+                StartPosition = FormStartPosition.CenterScreen;
+                ShowInTaskbar = true;
+            }
+
+            Panel content = new Panel();
+            content.Dock = DockStyle.Fill;
+            content.BackColor = Theme.Bg;
+
+            Label title = UI.Lbl(change ? "Change password" : "Set a password", 15f, Color.White, true);
+            title.Location = new Point(28, 22);
+            Label sub = UI.Lbl(change ? "Enter your current password, then choose a new one."
+                                      : "You will need it to turn on admin mode.",
+                9.5f, Theme.Muted, false);
+            sub.Location = new Point(30, 52);
+            content.Controls.Add(title);
+            content.Controls.Add(sub);
+
+            int y = 86;
+            if (change) txtOld = AddField(content, "CURRENT PASSWORD", ref y);
+            txtNew = AddField(content, "NEW PASSWORD", ref y);
+            txtConfirm = AddField(content, "CONFIRM NEW PASSWORD", ref y);
+
+            err = UI.Lbl("", 9.5f, Color.FromArgb(235, 90, 90), false);
+            err.Location = new Point(30, y - 2);
+            content.Controls.Add(err);
+
+            FlowLayoutPanel row = UI.ButtonRow();
+            ModernButton ok = UI.Btn("Save", Theme.Accent, 110, 40);
+            ModernButton cancel = UI.Btn("Cancel", Theme.Neutral, 100, 40);
+            cancel.DialogResult = DialogResult.Cancel;
+            row.Controls.Add(ok);
+            row.Controls.Add(cancel);
+
+            ok.Click += delegate
+            {
+                if (txtOld != null && !AccessConfig.Verify(txtOld.Text)) { Fail("Current password is wrong.", txtOld); return; }
+                if (txtNew.Text.Length < 4) { Fail("Use at least 4 characters.", txtNew); return; }
+                if (txtNew.Text != txtConfirm.Text) { Fail("The two passwords don't match.", txtConfirm); return; }
+                DialogResult = DialogResult.OK;
+            };
+
+            Controls.Add(content);
+            Controls.Add(row);
+            AcceptButton = ok;
+            CancelButton = cancel;
+            Shown += delegate { (txtOld != null ? txtOld : txtNew).Focus(); };
+        }
+
+        TextBox AddField(Panel host, string label, ref int y)
+        {
+            Label l = UI.Lbl(label, 8.5f, Theme.Muted, true);
+            l.Location = new Point(30, y);
+            TextBox t = UI.Txt(false);
+            t.UseSystemPasswordChar = true;
+            RoundedPanel f = UI.Field(t, false, 40);
+            f.Location = new Point(28, y + 22);
+            f.Size = new Size(384, 40);
+            host.Controls.Add(l);
+            host.Controls.Add(f);
+            y += 72;
+            return t;
+        }
+
+        void Fail(string message, TextBox box)
+        {
+            err.Text = message;
+            box.Clear();
+            box.Focus();
+        }
+    }
+
+    // What you get when you press the admin hotkey while admin mode is already on.
+    class AdminMenuForm : Form
+    {
+        public const int None = 0;
+        public const int TurnOff = 1;
+        public const int ChangePw = 2;
+        public int Choice = None;
+
+        public AdminMenuForm()
+        {
+            UI.Dialog(this, "Admin Mode", 620, 210);
+
+            Panel content = new Panel();
+            content.Dock = DockStyle.Fill;
+            content.BackColor = Theme.Bg;
+            Label l1 = UI.Lbl("Admin mode is on", 14f, Color.White, true);
+            l1.Location = new Point(30, 28);
+            Label l2 = UI.Lbl("Turn it off when you are done, or change the admin password.", 10f, Theme.Muted, false);
+            l2.Location = new Point(32, 66);
+            content.Controls.Add(l1);
+            content.Controls.Add(l2);
+
+            FlowLayoutPanel row = UI.ButtonRow();
+            ModernButton off = UI.Btn("Turn Off Admin Mode", Theme.Accent, 220, 40);
+            ModernButton change = UI.Btn("Change Password", Theme.Neutral, 180, 40);
+            ModernButton close = UI.Btn("Close", Theme.Neutral, 90, 40);
+            off.Click += delegate { Choice = TurnOff; DialogResult = DialogResult.OK; };
+            change.Click += delegate { Choice = ChangePw; DialogResult = DialogResult.OK; };
+            close.DialogResult = DialogResult.Cancel;
+            row.Controls.Add(off);
+            row.Controls.Add(change);
+            row.Controls.Add(close);
+
+            Controls.Add(content);
+            Controls.Add(row);
+            CancelButton = close;
+        }
+    }
+
+    // ------------------------------------------------------------------
     //  Password dialog
     // ------------------------------------------------------------------
     class PasswordForm : Form
     {
-        const string Password = "FinnyW";
         TextBox txt;
         Label err;
 
@@ -1650,7 +1952,7 @@ namespace FinnyLauncher
 
             ok.Click += delegate
             {
-                if (txt.Text == Password)
+                if (AccessConfig.Verify(txt.Text))
                 {
                     DialogResult = DialogResult.OK;
                 }
@@ -2233,138 +2535,6 @@ namespace FinnyLauncher
         }
     }
 
-    class SettingsForm : Form
-    {
-        TextBox txtMods, txtShaders, txtModpacks, txtResourcePacks;
-
-        public SettingsForm()
-        {
-            UI.Dialog(this, "Launcher Settings", 700, 610);
-
-            Panel content = new Panel();
-            content.Dock = DockStyle.Fill;
-            content.BackColor = Theme.Bg;
-            content.AutoScroll = true;
-
-            Label heading = UI.Lbl("Settings", 18f, Color.White, true);
-            heading.Location = new Point(28, 22);
-
-            Label subtitle = UI.Lbl("Choose where downloaded Minecraft content should be installed.",
-                9.5f, Theme.Muted, false);
-            subtitle.Location = new Point(30, 58);
-
-            RoundedPanel card = new RoundedPanel();
-            card.BackColor = Theme.Panel;
-            card.BorderColor = Theme.Border;
-            card.Location = new Point(28, 92);
-            card.Size = new Size(644, 372);
-
-            txtMods = AddRow(card, "MODS DIRECTORY", 16, LauncherSettings.GetDirectory("mod"),
-                "Choose the folder where downloaded mods will be installed.");
-            txtShaders = AddRow(card, "SHADERS DIRECTORY", 100, LauncherSettings.GetDirectory("shader"),
-                "Choose the folder where downloaded shaders will be installed.");
-            txtModpacks = AddRow(card, "MODPACKS DIRECTORY", 184, LauncherSettings.GetDirectory("modpack"),
-                "Choose the folder where downloaded modpacks will be installed.");
-            txtResourcePacks = AddRow(card, "RESOURCE PACKS DIRECTORY", 268, LauncherSettings.GetDirectory("resourcepack"),
-                "Choose the folder where downloaded resource packs will be installed.");
-
-            Label note = UI.Lbl("Folders are saved automatically for future launches and created when needed.",
-                9f, Theme.Muted, false);
-            note.Location = new Point(30, 480);
-
-            content.Controls.Add(heading);
-            content.Controls.Add(subtitle);
-            content.Controls.Add(card);
-            content.Controls.Add(note);
-
-            FlowLayoutPanel row = UI.ButtonRow();
-            ModernButton save = UI.Btn("Save Settings", Theme.Accent, 150, 42);
-            ModernButton cancel = UI.Btn("Cancel", Theme.Neutral, 100, 42);
-            cancel.DialogResult = DialogResult.Cancel;
-            row.Controls.Add(save);
-            row.Controls.Add(cancel);
-
-            save.Click += delegate
-            {
-                string[] paths = new string[]
-                {
-                    txtMods.Text.Trim(), txtShaders.Text.Trim(),
-                    txtModpacks.Text.Trim(), txtResourcePacks.Text.Trim()
-                };
-                string[] names = new string[] { "Mods", "Shaders", "Modpacks", "Resource Packs" };
-
-                for (int i = 0; i < paths.Length; i++)
-                {
-                    if (paths[i].Length == 0)
-                    {
-                        MessageBox.Show(this, "Please choose a folder for " + names[i] + ".", "Settings",
-                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        return;
-                    }
-                    try { paths[i] = Path.GetFullPath(paths[i]); }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show(this, "The " + names[i] + " folder path is not valid:\n" + ex.Message,
-                            "Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        return;
-                    }
-                }
-
-                if (!LauncherSettings.Save(paths[0], paths[1], paths[2], paths[3])) return;
-                DialogResult = DialogResult.OK;
-            };
-
-            Controls.Add(content);
-            Controls.Add(row);
-            AcceptButton = save;
-            CancelButton = cancel;
-        }
-
-        TextBox AddRow(RoundedPanel card, string label, int y, string value, string browseDescription)
-        {
-            Label l = UI.Lbl(label, 8.5f, Theme.Muted, true, Theme.Panel);
-            l.Location = new Point(20, y);
-
-            TextBox tb = UI.Txt(false);
-            tb.Text = value;
-            RoundedPanel field = UI.Field(tb, false, 44);
-            field.Dock = DockStyle.Fill;
-            field.Margin = new Padding(0);
-
-            ModernButton browse = UI.Btn("Browse...", Theme.Neutral, 110, 40);
-            browse.Dock = DockStyle.Fill;
-            browse.Margin = new Padding(14, 2, 0, 2);
-            browse.Click += delegate
-            {
-                using (FolderBrowserDialog dialog = new FolderBrowserDialog())
-                {
-                    dialog.Description = browseDescription;
-                    dialog.ShowNewFolderButton = true;
-                    string current = tb.Text.Trim();
-                    if (Directory.Exists(current)) dialog.SelectedPath = current;
-                    if (dialog.ShowDialog(this) == DialogResult.OK)
-                        tb.Text = dialog.SelectedPath;
-                }
-            };
-
-            TableLayoutPanel table = new TableLayoutPanel();
-            table.Location = new Point(20, y + 26);
-            table.Size = new Size(604, 48);
-            table.BackColor = Theme.Panel;
-            table.ColumnCount = 2;
-            table.RowCount = 1;
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            table.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            table.Controls.Add(field, 0, 0);
-            table.Controls.Add(browse, 1, 0);
-
-            card.Controls.Add(l);
-            card.Controls.Add(table);
-            return tb;
-        }
-    }
-
     // ------------------------------------------------------------------
     //  Main window
     // ------------------------------------------------------------------
@@ -2405,9 +2575,9 @@ namespace FinnyLauncher
         ComboBox cmbLibVersion;
         Panel verHost;
 
-        ModernButton btnTabPlay, btnTabMods, btnTabPacks, btnTabModpacks, btnTabShaders, btnTabSettings;
+        ModernButton btnTabPlay, btnTabMods, btnTabPacks, btnTabModpacks, btnTabShaders;
 
-        bool admin = false;
+        bool admin = AccessConfig.NormalUser || AccessConfig.StartInAdmin;
         bool isLaunching = false;
         bool rDown = false;
         bool fourDown = false;
@@ -2480,16 +2650,11 @@ namespace FinnyLauncher
             btnTabShaders = NavBtn("Shaders", 80);
             btnTabShaders.Click += async delegate { await SwitchToLibraryTab("shader", "Shaders Library"); };
 
-            btnTabSettings = NavBtn("Settings", 80);
-            btnTabSettings.Visible = false;
-            btnTabSettings.Click += delegate { OpenSettings(); };
-
             navTabs.Controls.Add(btnTabPlay);
             navTabs.Controls.Add(btnTabMods);
             navTabs.Controls.Add(btnTabPacks);
             navTabs.Controls.Add(btnTabModpacks);
             navTabs.Controls.Add(btnTabShaders);
-            navTabs.Controls.Add(btnTabSettings);
 
             Panel badgeHost = new Panel();
             badgeHost.Dock = DockStyle.Right;
@@ -2836,25 +3001,14 @@ namespace FinnyLauncher
             HighlightTab(btnTabPlay);
             LoadList(null);
             StartMinecraftDetection();
+            UpdateRight();
         }
 
         void HighlightTab(ModernButton activeBtn)
         {
-            ModernButton[] all = new ModernButton[] { btnTabPlay, btnTabMods, btnTabPacks, btnTabModpacks, btnTabShaders, btnTabSettings };
+            ModernButton[] all = new ModernButton[] { btnTabPlay, btnTabMods, btnTabPacks, btnTabModpacks, btnTabShaders };
             foreach (ModernButton b in all)
                 b.Ghost = (b != activeBtn);
-        }
-
-        void OpenSettings()
-        {
-            if (!admin) return;
-            using (SettingsForm settings = new SettingsForm())
-            {
-                if (settings.ShowDialog(this) == DialogResult.OK)
-                {
-                    lblLibraryFolderInfo.Text = "Installs into the chosen version's own folder (found from its command line).";
-                }
-            }
         }
 
         void SwitchToPlayTab()
@@ -3346,8 +3500,7 @@ namespace FinnyLauncher
             bool has = n != null;
             string username = string.IsNullOrWhiteSpace(txtUsername.Text) ? "Player" : txtUsername.Text.Trim();
 
-            badge.Visible = admin;
-            btnTabSettings.Visible = admin;
+            badge.Visible = admin && !AccessConfig.NormalUser;
             btnAdd.Visible = admin && !isLaunching;
             btnEdit.Visible = admin;
             btnDelete.Visible = admin;
@@ -3629,14 +3782,29 @@ namespace FinnyLauncher
 
         void AdminGate()
         {
+            if (AccessConfig.NormalUser) return;   // normal users have no admin mode and no password
+
             if (admin)
             {
-                DialogResult r = MessageBox.Show(this, "Admin mode is currently enabled.\nDisable it?",
-                    "Admin mode", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (r == DialogResult.Yes)
+                int choice;
+                using (AdminMenuForm m = new AdminMenuForm())
+                {
+                    m.ShowDialog(this);
+                    choice = m.Choice;
+                }
+                if (choice == AdminMenuForm.TurnOff)
                 {
                     admin = false;
                     UpdateRight();
+                }
+                else if (choice == AdminMenuForm.ChangePw)
+                {
+                    using (PasswordSetupForm s = new PasswordSetupForm(true))
+                    {
+                        if (s.ShowDialog(this) == DialogResult.OK && AccessConfig.SetAdmin(s.NewPassword))
+                            MessageBox.Show(this, "Password changed.", "Admin mode",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                 }
                 return;
             }
