@@ -125,11 +125,4 @@ assemblies. If the build fails, read build.log.
 
 IF SOMETHING GOES WRONG
 -----------------------
-* Forgot the admin password:
-    delete %APPDATA%\FinnyLauncher\access.json and start the app again.
-* Mods installed to the wrong place:
-    check that the version's launch command contains --gameDir "<folder>".
-    Edit the version (admin mode) and fix that path.
-* Game does not start:
-    open the version in Edit and check the launch command; a wrong Java path
-    or a missing folder is the usual cause.
+* Drop An Issue And I Will Help!
