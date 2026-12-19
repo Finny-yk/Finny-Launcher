@@ -1,7 +1,7 @@
-MC LAUNCHER - README
+Finny Launcher - README
 ====================
 
-WHAT IS THIS?
+What Is This?
 -------------
 A small Minecraft launcher. It keeps a list of Minecraft "versions". Each
 version is just a saved launch command. You pick one, type a player name,
@@ -11,7 +11,7 @@ modpacks and shaders from Modrinth straight into the right folder.
 It plays in offline mode (no Microsoft login needed).
 
 
-FIRST START
+First Start
 -----------
 The first time you run the app it asks:
 
@@ -33,7 +33,7 @@ Your answer and the password are saved in:
 If you delete that file, the first-start question appears again.
 
 
-HOW TO PLAY (everyone)
+How To Play (everyone)
 ----------------------
 1. Open the "Play" tab.
 2. Pick a Minecraft version from the list on the left.
@@ -44,7 +44,7 @@ HOW TO PLAY (everyone)
 If the list is empty, an admin (or a normal user) has to add a version first.
 
 
-INSTALLING MODS, RESOURCE PACKS, MODPACKS AND SHADERS
+Installing Mods, Resource Packs, Modpacks And Shaders
 -----------------------------------------------------
 Use the tabs at the top: Mods, Resource Packs, Modpacks, Shaders.
 
@@ -67,13 +67,13 @@ Every version has its own folders, so mods for one version never end up in
 another.
 
 
-FOR NORMAL USERS
+For Normal Users
 ----------------
 You always have all the admin features below. There is no password and no
 "ADMIN MODE" badge. Nothing to turn on or off.
 
 
-FOR ADMINISTRATORS
+For Administraitors
 ------------------
 Turning admin mode on
     * Press  Alt + R + 4  (hold Alt and R, then press 4).
@@ -115,7 +115,7 @@ Notes about copied commands
       Windows limits the length of one line in a .bat file.
 
 
-BUILDING THE APP
+Building The App
 ----------------
 Put Program.cs and build.bat in the same folder and run build.bat.
 It creates MCLauncher.exe. If an icon.ico (or dirt.ico) is in the folder, it
@@ -123,6 +123,6 @@ is used as the app icon. The build needs the .NET Framework 4.8.1 reference
 assemblies. If the build fails, read build.log.
 
 
-IF SOMETHING GOES WRONG
+If You Got Any Problems
 -----------------------
 * Drop An Issue And I Will Help!
