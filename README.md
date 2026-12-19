@@ -3,7 +3,7 @@ Finny Launcher - README
 
 What Is This?
 -------------
-A small Minecraft launcher. It keeps a list of Minecraft "versions". Each
+A Lightweight Minecraft launcher. It keeps a list of Minecraft "versions". Each
 version is just a saved launch command. You pick one, type a player name,
 and press Play. It also lets you browse and install mods, resource packs,
 modpacks and shaders from Modrinth straight into the right folder.
